@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, replace
+from time import monotonic
 
 import numpy as np
 import nidaqmx
@@ -63,7 +64,7 @@ class ControlConfig:
     sequence_type: str = "Oscillatory test"
 
     # 50 s of AI backlog absorbs transient Windows stalls without overflowing.
-    ai_buffer_size: int = 100000
+    ai_buffer_size: int = 1000000
 
     r_shunt_1: float = 0.12
     r_shunt_2: float = 0.12
@@ -235,8 +236,8 @@ class NiClientWorker(QObject):
         self.gc_was_enabled = False
 
         # Logs every acquired sample, not just one row per control update.
-        batches_per_emit = max(1,int(round(self.config.log_emit_interval/ self.control_period)),)
-        self.log_buffer = np.zeros((7, batches_per_emit * self.batch_size),dtype=np.float64,)
+        batches_per_emit = max(1,int(round(self.config.log_emit_interval)),)
+        self.log_buffer = np.zeros((7, batches_per_emit),dtype=np.float64,)
         self.log_fill = 0
 
         self.ao_writer = None
@@ -248,6 +249,8 @@ class NiClientWorker(QObject):
 
         self.last_callback_time = 0.0
         self.max_callback_interval = 0.0
+
+        self._sync_time_cpu = 0.0
 
         self.logger.info("NI worker initialized: %.0f Hz control",self.config.sample_rate_AI / self.batch_size,)
 
@@ -377,9 +380,8 @@ class NiClientWorker(QObject):
         self.logger.info("AO configured: on-demand, control period %.3f ms",self.control_period * 1000.0,)
 
 
-
-    @pyqtSlot()
-    def start(self):
+    @pyqtSlot(float)
+    def start(self, sync_time,):
 
         if self.running:
 
@@ -394,6 +396,7 @@ class NiClientWorker(QObject):
             self.stop_requested = False
 
             self._build_sequence()
+            self.set_sync_time_cpu(sync_time)
 
             # Python list indexing keeps references off numpy scalars in the hot loop.
             self.sequence_list = self.sequence.tolist()
@@ -461,7 +464,6 @@ class NiClientWorker(QObject):
                     self.max_callback_interval = interval
 
             self.ai_reader.read_many_sample(self.ai_data, number_of_samples_per_channel=self.batch_size,timeout=0.010,)
-
             means = self.ai_data.mean(axis=1).tolist()
             inv_r_shunt_1 = self.inv_r_shunt_1
             inv_r_shunt_2 = self.inv_r_shunt_2
@@ -514,26 +516,26 @@ class NiClientWorker(QObject):
                 self.ao_writer.write_one_sample(ao_data,timeout=0.010,)
                 
             now = perf_counter()
-
             fill = self.log_fill
-            end = fill + self.batch_size
-
             log_buffer = self.log_buffer
             ai_data = self.ai_data
 
-            log_buffer[0, fill:end] = self.iteration_count * self.control_dt + self.sample_offsets
-            log_buffer[1, fill:end] = log_reference_1
-            log_buffer[2, fill:end] = ai_data[0] * inv_r_shunt_1
-            log_buffer[3, fill:end] = log_reference_2
-            log_buffer[4, fill:end] = ai_data[1] * inv_r_shunt_2
-            log_buffer[5, fill:end] = ao_data[0]
-            log_buffer[6, fill:end] = ao_data[1]
-            self.log_fill = end
+            timestamp = monotonic()
+    
+            log_buffer[0, fill] = timestamp - self.sync_time_cpu
+            log_buffer[1, fill] = log_reference_1[0]
+            log_buffer[2, fill] = means[0] * inv_r_shunt_1
+            log_buffer[3, fill] = log_reference_2[0]
+            log_buffer[4, fill] = means[1] * inv_r_shunt_2
+            log_buffer[5, fill] = ao_data[0]
+            log_buffer[6, fill] = ao_data[1]
+            self.log_fill = fill + 1
 
-            self.iteration_count += self.batch_size
+            self.iteration_count += 1
 
             if self.log_fill >= log_buffer.shape[1]:
                 self._flush_log()
+
             if now >= self.next_visualization_time:
                 self.data_updated.emit(reference_1,measurement_1,reference_2,measurement_2,self.iteration_count * self.control_dt,)
                 self.next_visualization_time = now + 1.0 / self.config.visualization_rate
@@ -553,6 +555,7 @@ class NiClientWorker(QObject):
 
         self.finalizing = True
         self.running = False
+
         self.finalize_signal.emit()
 
     def _enter_realtime_mode(self):
@@ -646,6 +649,8 @@ class NiClientWorker(QObject):
 
             self.logger.exception("Failed to write zero output")
 
+    def set_sync_time_cpu(self,sync_time_cpu,):
+        self.sync_time_cpu = float(sync_time_cpu)
 
 
     @pyqtSlot()
@@ -756,7 +761,7 @@ class NiClientWorker(QObject):
 class NiClient(QObject):
 
 
-    start_signal = pyqtSignal()
+    start_signal = pyqtSignal(float)
     stop_signal = pyqtSignal()
 
     manual_control_signal = pyqtSignal(bool)
@@ -865,7 +870,7 @@ class NiClient(QObject):
             return False
 
 
-    def start_control(self):
+    def start_control(self, sync_time, ):
 
         self.logger.info("Start button pressed")
 
@@ -880,7 +885,7 @@ class NiClient(QObject):
         self.worker.set_PI_coefs(self.kp,self.ki,)
         self.worker.set_kff(self.kff)
 
-        self.start_signal.emit()
+        self.start_signal.emit(sync_time)
 
     def update_config(self, config):
 
@@ -893,17 +898,14 @@ class NiClient(QObject):
         self._create_worker()
 
         if was_running:
-            self.start_control()
+            self.start_control(monotonic())
 
 
     def stop_control(self):
 
-        self.logger.info(
-            "Stop button pressed"
-        )
+        self.logger.info("Stop button pressed")
 
         if self.worker is None:
-
             return
 
         self.stop_signal.emit()

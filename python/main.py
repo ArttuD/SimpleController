@@ -2,7 +2,8 @@ import sys
 import logging
 from dataclasses import fields
 from datetime import datetime
-
+from pathlib import Path
+from time import monotonic
 import pyqtgraph as pg
 
 from PyQt6.QtWidgets import (
@@ -20,12 +21,35 @@ from PyQt6.QtWidgets import (
 from src.niClient import NiClient
 from src.saverClient import SaverClient
 from src.settingsWidget import SettingsWidget
+from src.cameraClient import CameraWidget
+
 
 from src.tools import (
     CurrentSlider,
     ViewBox,
     cfg_logging,
 )
+
+CONFIG = {
+    "basler_camera": {
+        "name": "Basler camera",
+        "camera_serial": "",
+        "camera_model": "",
+        "update_rate": 20.0,
+        "cameraDefault": {
+            "Width": 1920 ,
+            "Height": 1200,
+            "ExposureTime": 10000.0,  # Microseconds: 10000 us = 10 ms.
+            #('Mono8', 'BayerRG8', 'BayerRG12', 'BayerRG12p', 'RGB8', 'BGR8', 'YCbCr422_8')
+            "PixelFormat": "RGB8",  # Use "Mono8" for a monochrome camera.
+            "AcquisitionFrameRate": 25, # 40fps worked
+            "Gain": 0,  # Default gain value. Adjust as needed.
+        },
+    },
+    "save_path": "./data"
+}
+WINDOW_WIDTH = 1020
+WINDOW_HEIGHT = 720
 
 
 class MainWindow(QMainWindow):
@@ -42,6 +66,10 @@ class MainWindow(QMainWindow):
 
         self.logger = cfg_logging()
         self.logger.info("Application started")
+
+        self.config = CONFIG
+        self.save_path = Path(self.config["save_path"])
+        self.save_path.mkdir(parents=True, exist_ok=True)
 
         self.timestamp = []
         self.meas_data_1 = []
@@ -62,10 +90,16 @@ class MainWindow(QMainWindow):
         self.saverClient.status_changed.connect(self.saver_status_changed)
         self.saverClient.error.connect(self.saver_error)
         self.niClient.samples_updated.connect(self.saverClient.save_batch)
+
+        self.cameraWidget = CameraWidget(self, 0)
+        self._close_pending = False
+        self.cameraWidget.cameraClient.finished.connect(self._finish_close)
+
         self._saving_run = False
         self._close_saver_on_stop = False
         self._start_in_progress = False
-
+        self._control_active = False
+        self._camera_for_run = False
 
 
         self._setup_ui()
@@ -103,6 +137,9 @@ class MainWindow(QMainWindow):
         self.enable_manual = QCheckBox("Enable Manual Control")
         self.enable_manual.toggled.connect(self.on_manual_changed)
         manual_layout.addWidget(self.enable_manual)
+        self.record_video = QCheckBox("Record Video")
+        self.record_video.setChecked(True)
+        manual_layout.addWidget(self.record_video)
 
         self.current_slider_1 = CurrentSlider("Current 1",-5.0,5.0,0.0,)
         self.current_slider_2 = CurrentSlider("Current 2",-5.0,5.0,0.0,)
@@ -183,7 +220,11 @@ class MainWindow(QMainWindow):
         self.curve_meas_2 = (self.plot.plot(pen=pg.mkPen("g",width=2),name="Measured 2",))
         self.curve_ref_2 = (self.plot.plot(pen=pg.mkPen("b",width=2),name="Reference 2",))
 
-        main_layout.addWidget(self.plot)
+        FunctionalLayouts = QHBoxLayout()
+        FunctionalLayouts.addWidget(self.cameraWidget)
+        FunctionalLayouts.addWidget(self.plot)
+
+        main_layout.addLayout(FunctionalLayouts)
 
 
         self.settings_widget = SettingsWidget(self.niClient.config,"data/measurements.csv",)
@@ -198,6 +239,8 @@ class MainWindow(QMainWindow):
 
     def start_control(self,):
 
+        if self._control_active:
+            return
         self.logger.info("Start button pressed")
         self.print_status("Starting controller")
 
@@ -215,14 +258,34 @@ class MainWindow(QMainWindow):
         self._saving_run = True
         self._close_saver_on_stop = True
 
+
         manual_enabled = self.enable_manual.isChecked()
         self.niClient.set_manual_control(manual_enabled)
 
         if manual_enabled:
             self.niClient.update_currents(self.current_slider_1.get_value(),self.current_slider_2.get_value(),)
 
-        self.niClient.start_control()
+        sync_time = monotonic()
 
+        self._set_control_active(True)
+        self._camera_for_run = not manual_enabled and self.record_video.isChecked()
+
+        if self._camera_for_run:
+            self.cameraWidget.set_measurement_settings({"length": None, "sync_time_cpu": sync_time})
+            self.cameraWidget.start_measurement()
+
+        self.niClient.start_control(sync_time)
+
+    def stopCamera(self,):
+        if self._camera_for_run:
+            self._camera_for_run = False
+            self.cameraWidget.stop()
+
+    def _set_control_active(self, active):
+        self._control_active = active
+        self.enable_manual.setEnabled(not active)
+        self.record_video.setEnabled(not active)
+        self.btn_start.setEnabled(not active)
 
     def stop_control(self,):
 
@@ -230,7 +293,9 @@ class MainWindow(QMainWindow):
         self.print_status("Stopping controller")
 
         self._close_saver_on_stop = self._saving_run
+
         self.niClient.stop_control()
+        self.stopCamera()
         self.clear_measurements()
         self.reset_sliders()
 
@@ -338,7 +403,6 @@ class MainWindow(QMainWindow):
         self.set_data_2.append(reference_2)
         self.meas_data_2.append(measurement_2)
 
-
         if (len(self.timestamp)> self.max_points):
 
             self.timestamp = (self.timestamp[-self.max_points:])
@@ -396,6 +460,8 @@ class MainWindow(QMainWindow):
 
         self.logger.error("NI error: %s",message,)
         self.print_status(f"NI error: {message}")
+        self.stopCamera()
+        self._set_control_active(False)
 
         # GUI safe state.
         self.enable_manual.blockSignals(True)
@@ -416,6 +482,9 @@ class MainWindow(QMainWindow):
         self.print_status(f"NI status: {status_text}")
 
         self.status_label.value_field.setText(status_text)
+        self._set_control_active(status)
+        if not status:
+            self.stopCamera()
 
         if status:
             self._close_saver_on_stop = False
@@ -446,6 +515,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self,event,):
 
+        if self._close_pending:
+            if self.cameraWidget.cameraClient.isRunning():
+                event.ignore()
+            else:
+                event.accept()
+            return
+
         self.logger.info("Closing application")
 
         try:
@@ -459,11 +535,26 @@ class MainWindow(QMainWindow):
         except Exception:
             self.logger.exception("Error shutting down CSV saver")
 
+        try:
+            camera_stopped = self.cameraWidget.shutdown()
+        except Exception:
+            self.logger.exception("Error shutting down camera client")
+            event.ignore()
+            return
+
         self.reset_sliders()
         self.clear_measurements()
 
-        event.accept()
+        if camera_stopped:
+            event.accept()
+        else:
+            self._close_pending = True
+            self.print_status("Waiting for camera cleanup before closing")
+            event.ignore()
 
+    def _finish_close(self):
+        if self._close_pending:
+            self.close()
 
 
 if __name__ == "__main__":
