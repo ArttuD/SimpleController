@@ -17,6 +17,7 @@ public:
     ~CsvSaver() override;
 
     void openFile(const QString &path);
+    void closeFile();
     void enqueue(QVector<double> flattenedSamples);
     void shutdown();
 
@@ -28,7 +29,7 @@ protected:
     void run() override;
 
 private:
-    enum class MessageType { Open, Batch, Stop };
+    enum class MessageType { Open, Close, Batch, Stop };
     struct Message
     {
         MessageType type;

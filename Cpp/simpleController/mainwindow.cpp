@@ -36,6 +36,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
     auto *graphPage = new QWidget(tabs);
     auto *graphLayout = new QVBoxLayout(graphPage);
     auto *controlRow = new QHBoxLayout;
+
     auto *actions = new QVBoxLayout;
     auto *startButton = new QPushButton(QStringLiteral("Start"), graphPage);
     auto *stopButton = new QPushButton(QStringLiteral("Stop"), graphPage);
@@ -51,8 +52,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
 
     auto *manualGroup = new QGroupBox(QStringLiteral("Manual reference"), graphPage);
     auto *manualLayout = new QVBoxLayout(manualGroup);
+
     m_manualControl = new QCheckBox(QStringLiteral("Enable manual control"), manualGroup);
     manualLayout->addWidget(m_manualControl);
+    
     const auto addCurrentSlider = [manualGroup, manualLayout](const QString &name, QSlider *&slider, QLabel *&valueLabel) {
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(name, manualGroup));
@@ -67,6 +70,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
     };
     addCurrentSlider(QStringLiteral("Current 1"), m_current1Slider, m_current1Value);
     addCurrentSlider(QStringLiteral("Current 2"), m_current2Slider, m_current2Value);
+    
     controlRow->addWidget(manualGroup, 2);
 
     auto *piGroup = new QGroupBox(QStringLiteral("Controller"), graphPage);
@@ -74,7 +78,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
     m_kp = new QDoubleSpinBox(piGroup);
     m_ki = new QDoubleSpinBox(piGroup);
     m_kff = new QDoubleSpinBox(piGroup);
-
     m_rShunt_1 = new QDoubleSpinBox(piGroup);
     m_rShunt_2 = new QDoubleSpinBox(piGroup);
 
@@ -117,12 +120,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
 
     auto *readoutGroup = new QGroupBox(QStringLiteral("Readout"), graphPage);
     auto *readoutForm = new QFormLayout(readoutGroup);
+
     m_measurement1 = new QLabel(QStringLiteral("0.00 A"), readoutGroup);
     m_measurement2 = new QLabel(QStringLiteral("0.00 A"), readoutGroup);
     m_runStatus = new QLabel(QStringLiteral("Stopped"), readoutGroup);
+
     readoutForm->addRow(QStringLiteral("Measured 1"), m_measurement1);
     readoutForm->addRow(QStringLiteral("Measured 2"), m_measurement2);
     readoutForm->addRow(QStringLiteral("Status"), m_runStatus);
+    
     controlRow->addWidget(readoutGroup);
     graphLayout->addLayout(controlRow);
 
@@ -282,7 +288,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_niWorker(), m_s
     connect(m_saver, &CsvSaver::statusChanged, this, &MainWindow::appendStatus);
     connect(m_saver, &CsvSaver::errorOccurred, this, [this](const QString &message) { appendStatus(message); });
     m_niWorker.setConfig(m_config);
-    m_saver->openFile(m_filename->text());
     appendStatus(QStringLiteral("Application started"));
 }
 
@@ -374,11 +379,10 @@ bool MainWindow::applySettings(bool restartIfRunning)
     }
 
     m_niWorker.setConfig(m_config);
-    m_saver->openFile(m_filename->text().trimmed());
     if (!changes.isEmpty()) {
         appendStatus(QStringLiteral("Changed: ") + changes.join(QStringLiteral(", ")));
     }
-    appendStatus(QStringLiteral("Settings applied; CSV: ") + m_filename->text().trimmed());
+    appendStatus(QStringLiteral("Settings applied"));
     if (wasRunning && restartIfRunning) {
         startControl();
     }
@@ -397,6 +401,7 @@ void MainWindow::startControl()
     m_niWorker.setManualControl(m_manualControl->isChecked());
     m_niWorker.setManualReferences(m_current1Slider->value() / 100.0, m_current2Slider->value() / 100.0);
     m_niWorker.setCoefficients(m_kp->value(), m_ki->value());
+    m_saver->openFile(m_filename->text().trimmed());
     m_niWorker.prepareForStart();
     m_niWorker.start();
     appendStatus(QStringLiteral("Starting NI-DAQmx controller"));
@@ -408,6 +413,7 @@ void MainWindow::stopControl()
         m_niWorker.requestStop();
         m_niWorker.wait();
     }
+    m_saver->closeFile();
     m_niWorker.setManualControl(false);
     m_manualControl->setChecked(false);
     m_current1Slider->setValue(0);

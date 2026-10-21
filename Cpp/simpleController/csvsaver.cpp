@@ -20,6 +20,11 @@ void CsvSaver::openFile(const QString &path)
     enqueueMessage({MessageType::Open, path, {}}, true);
 }
 
+void CsvSaver::closeFile()
+{
+    enqueueMessage({MessageType::Close, {}, {}}, true);
+}
+
 void CsvSaver::enqueue(QVector<double> flattenedSamples)
 {
     enqueueMessage({MessageType::Batch, {}, std::move(flattenedSamples)}, false);
@@ -76,6 +81,14 @@ void CsvSaver::run()
 
         if (message.type == MessageType::Stop) {
             break;
+        }
+        if (message.type == MessageType::Close) {
+            if (file.isOpen()) {
+                file.flush();
+                file.close();
+                emit statusChanged(QStringLiteral("Measurements saved: %1").arg(QFileInfo(currentPath).fileName()));
+            }
+            continue;
         }
         if (message.type == MessageType::Open) {
             file.close();

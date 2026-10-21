@@ -30,6 +30,7 @@ public:
     ~MainWindow() override;
 
 private:
+
     struct ConfigEditor
     {
         QLineEdit *line = nullptr;

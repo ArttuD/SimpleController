@@ -30,6 +30,8 @@ if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
     qt_add_executable(simpleController
         MANUAL_FINALIZATION
         ${PROJECT_SOURCES}
+        camerawidget.h camerawidget.cpp
+        pyloncameraclient.h pyloncameraclient.cpp
     )
 # Define target properties for Android with Qt 6 as:
 #    set_property(TARGET simpleController APPEND PROPERTY QT_ANDROID_PACKAGE_SOURCE_DIR
@@ -53,6 +55,29 @@ target_link_libraries(simpleController PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
 
 if(WIN32)
     target_link_libraries(simpleController PRIVATE winmm)
+endif()
+
+option(SIMPLECONTROLLER_WITH_PYLON "Enable the Basler pylon C++ SDK" OFF)
+if(SIMPLECONTROLLER_WITH_PYLON)
+    if(WIN32 AND NOT MSVC)
+        message(FATAL_ERROR
+            "The Windows pylon C++ SDK requires an MSVC-compatible compiler. "
+            "Select a matching MSVC Qt kit instead of MinGW, or disable "
+            "SIMPLECONTROLLER_WITH_PYLON.")
+    endif()
+
+    # pylon_DIR or CMAKE_PREFIX_PATH can select a non-default SDK installation.
+    find_package(pylon CONFIG QUIET
+        HINTS "$ENV{PYLON_DEV_DIR}" "$ENV{PYLON_ROOT}")
+    if(NOT pylon_FOUND)
+        message(FATAL_ERROR
+            "Basler pylon C++ Development SDK was not found. Install the SDK "
+            "(the camera runtime and Python pypylon package are not sufficient), "
+            "then set pylon_DIR to the directory containing pylonConfig.cmake "
+            "or add the SDK installation to CMAKE_PREFIX_PATH.")
+    endif()
+    target_link_libraries(simpleController PRIVATE pylon::pylon)
+    target_compile_definitions(simpleController PRIVATE SIMPLECONTROLLER_WITH_PYLON=1)
 endif()
 
 if(NOT WIN32)
